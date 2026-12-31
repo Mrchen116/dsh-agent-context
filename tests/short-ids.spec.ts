@@ -1,10 +1,9 @@
 import { expect, it } from 'vitest'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
-import { Session } from '@deepseek-ai/dsh-session'
 import { createHistoryView } from '../src/index.ts'
 import { collectHistory, readHistoryItem, searchHistory } from '../src/history.ts'
-import { engineHarness, followup, ScriptedAdapter, textResponse, toolCall } from './harness.ts'
+import { engineHarness, followup, replaySession, ScriptedAdapter, textResponse, toolCall } from './harness.ts'
 const text = (m: {content: readonly {type:string;text?:string}[]}) => m.content.filter(b=>b.type==='text').map(b=>b.text).join('')
 const id = (s:string) => /\n\[id: (\d+)\]$/.exec(s)?.[1]
 it('delivers ordered short IDs on first consumption and restores original Unicode content after prune, reset and replay', async()=>{
@@ -29,7 +28,7 @@ it('delivers ordered short IDs on first consumption and restores original Unicod
   const own=searchHistory(session,{query:'ORIGINAL_TAIL'})
   expect(own.items).toHaveLength(1)
   expect(own.items[0]!.item_id).toBe(id(text(result)))
-  const replay=Session.create(session.id,JSON.parse(JSON.stringify(session.snapshotEvents())),session.header)
+  const replay=await replaySession(ctx, session, JSON.parse(JSON.stringify(session.snapshotEvents())))
   const item=readHistoryItem(replay,`${session.id}:initial`,id(text(result))!,3980,200)
   expect(item.content).toContain('ORIGINAL_TAIL')
   expect(item.content).not.toContain('[id:')
@@ -67,7 +66,7 @@ it('prices marker replacements exactly, is idempotent and replays the same signe
   const revision=session.seq
   markToolResults(session,ctx.tokenMeter)
   expect(session.seq).toBe(revision)
-  const replay=Session.create(session.id,JSON.parse(JSON.stringify(session.snapshotEvents())),session.header)
+  const replay=await replaySession(ctx, session, JSON.parse(JSON.stringify(session.snapshotEvents())))
   expect(ctx.tokenMeter.measure(replay).totalTokens).toBe(ctx.tokenMeter.measure(session).totalTokens)
   expect(replay.deriveMessages()).toEqual(session.deriveMessages())
 })
@@ -85,7 +84,7 @@ it('preserves literal marker-looking blocks and only strips plugin-owned annotat
  expect(normalizedItems(session)[0]!.content).toContain('[id: 1]')
 })
 it('keeps a first admitted input ID stable when native controls are committed before it',async()=>{
- const {session}=await engineHarness('late-native-controls')
+ const {ctx,session}=await engineHarness('late-native-controls')
  const {createUserMessage}=await import('@deepseek-ai/dsh-llm')
  const {markInputs,itemIds}=await import('../src/item-id.ts')
  const {normalizedItems}=await import('../src/history.ts')
@@ -94,7 +93,7 @@ it('keeps a first admitted input ID stable when native controls are committed be
  expect(id(text(marked!))).toBe('1')
  for(const kind of ['skill-catalog','agent-instructions'])session.append('user/message',createUserMessage({source:{kind} as Parameters<typeof createUserMessage>[0]['source'],content:[{type:'text',text:'NATIVE_CONTROL'}]}),{surfaceOp:'append'})
  session.append('user/message',marked!,{surfaceOp:'append'})
- const replay=Session.create(session.id,JSON.parse(JSON.stringify(session.snapshotEvents())),session.header)
+ const replay=await replaySession(ctx, session, JSON.parse(JSON.stringify(session.snapshotEvents())))
  expect(itemIds(replay.snapshotEvents()).get(input.id)).toBe('1')
  expect(normalizedItems(replay)).toMatchObject([{item_id:'1',content:'ORIGINAL_REQUIREMENT'}])
 })
@@ -113,7 +112,7 @@ it('restarts IDs in each successful window and resolves identical short IDs by t
     references.push({window,body})
     await engine.compactNow(agent,new AbortController().signal)
   }
-  const replay=Session.create(session.id,JSON.parse(JSON.stringify(session.snapshotEvents())),session.header)
+  const replay=await replaySession(ctx, session, JSON.parse(JSON.stringify(session.snapshotEvents())))
   for (const {window,body} of references) expect(readHistoryItem(replay,window,'1').content).toBe(body)
   expect(normalizedItems(replay).filter(i=>i.role==='user').map(i=>i.item_id)).toEqual(['1','1','1'])
 })

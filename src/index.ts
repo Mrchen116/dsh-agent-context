@@ -12,7 +12,7 @@ import type {
 } from '@deepseek-ai/dsh-compaction'
 import { assembleContextFor } from '@deepseek-ai/dsh-agent'
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import type { CommandId } from '@deepseek-ai/dsh-commands/brand'
+import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
   boundContextSummary,
@@ -24,6 +24,7 @@ import type { EpochHeader } from '@deepseek-ai/dsh-session'
 import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { Config, resolveConfig } from './config.ts'
 import type { RolloverConfig, ResolvedRolloverConfig } from './config.ts'
 import {
@@ -39,7 +40,7 @@ import { commitRollover, selectRolloverRange } from './rollover.ts'
 import { createRolloverTools } from './tools.ts'
 import { budget } from './budget.ts'
 import type { BudgetModelContext } from './budget.ts'
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'runtime-context': { kind: 'runtime-context' } & ContextFormed
     'agent-context': { kind: 'agent-context'; form: 'notice'; summary: string }
@@ -222,10 +223,11 @@ export class ContextRolloverEngine extends CompactionEngine {
         return
       await this.perform(agent, 'model-requested', signal)
     })
-    ctx.on('agent/request-error', async ({ agent, failure, signal }, next) => {
+    ctx.on('agent/request-finish', async ({ agent, reason, signal }, next) => {
       if (
         signal.aborted ||
-        failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE ||
+        reason.kind !== 'error' ||
+        reason.failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE ||
         this.ownedElsewhere(agent)
       )
         return next()
@@ -273,20 +275,11 @@ export class ContextRolloverEngine extends CompactionEngine {
     if (modelSelection === undefined) {
       return this.ctx.systemPrompt.assemble(assembleContextFor(agent, signal))
     }
-    const toolSet = await this.ctx.tools.resolve({
-      agent,
+    return this.ctx.systemPrompt.assemble({
+      ...assembleContextFor(agent, signal),
       modelSelection,
-      signal,
+      toolStep: ToolStep.capture(this.ctx.tools, agent),
     })
-    try {
-      return await this.ctx.systemPrompt.assemble({
-        ...assembleContextFor(agent, signal),
-        modelSelection,
-        toolSet,
-      })
-    } finally {
-      toolSet.dispose()
-    }
   }
 
   /** Resolve context window metadata for the step's target model when switching routes before a request. */

@@ -10,6 +10,7 @@ import { afterEach } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 
 import {
+  createDetachedSession,
   mountAgentLoopTestDependencies,
   mountAgentLoopTestHarness,
 } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -27,7 +28,7 @@ import type {
   GenerateOptions,
   RequestMessage,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 
 export const MODEL = 'mock'
@@ -235,11 +236,24 @@ export function appendExchange(
   session.append('turn/end', { turn, reason: { kind: 'completed' } })
 }
 
+/** Construct an independent log with the same registered state and meter as live Agents. */
+export async function sessionFixture(id: string) {
+  const ctx = await mountTestContext()
+  cleanup.push(async () => {
+    await ctx.fiber.dispose()
+  })
+  const session = await createDetachedSession(ctx, { id: SessionId(id) })
+  return { ctx, session }
+}
+
+/** Rebuild a log through the mounted SessionData provider, preserving its original header. */
+export function replaySession(ctx: Context, session: Session, seed = session.snapshotEvents()) {
+  return createDetachedSession(ctx, { id: session.id, header: session.header, seed })
+}
+
 /** A closed multi-turn session with tool calls in the early exchanges. */
-export function closedConversation(turns = 4): Session {
-  const session = Session.create(
-    SessionId(`closed-${turns}-${Math.random().toString(36).slice(2, 8)}`),
-  )
+export async function closedConversation(turns = 4): Promise<Session> {
+  const { session } = await sessionFixture(`closed-${turns}-${Math.random().toString(36).slice(2, 8)}`)
   for (let index = 1; index <= turns; index += 1) {
     appendExchange(session, index, `exchange ${index}`, index <= 2)
   }
@@ -304,7 +318,10 @@ export async function engineHarness(
   cleanup.push(async () => {
     await ctx.fiber.dispose()
   })
-  const engine = new ContextRolloverEngine(ctx, config)
+  await ctx.plugin(ContextRolloverEngine, config)
+  const engine = ctx.compaction
+  if (!(engine instanceof ContextRolloverEngine))
+    throw new Error('agent-context did not mount as the compaction service')
   const agent = await harnesses
     .get(ctx)!
     .create(SessionId(id), { provider: MODEL, model: MODEL, ...options })

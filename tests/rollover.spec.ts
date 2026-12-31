@@ -1,8 +1,4 @@
 import { expect, it } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
-import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import {
   createSystemMessage,
   createAssistantMessage,
@@ -14,13 +10,10 @@ import {
   selectRolloverRange,
   countRollovers,
 } from '../src/rollover.ts'
-import { appendExchange } from './harness.ts'
+import { appendExchange, sessionFixture } from './harness.ts'
 import { currentWindow } from '../src/history.ts'
 async function fixture(text = 'long evidence '.repeat(400)) {
-  const ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(TokenMeter)
-  const session = Session.create(SessionId('range-test'))
+  const { ctx, session } = await sessionFixture('range-test')
   session.append(
     'system/message',
     { turn: 1, step: 1, message: createSystemMessage('SYSTEM') },

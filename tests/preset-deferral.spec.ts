@@ -1,5 +1,4 @@
 import { expect, it } from 'vitest'
-import { getTraceable } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import { ContextRolloverEngine } from '../src/index.ts'
@@ -56,12 +55,12 @@ it('defers all compaction paths to a different preset owner and reports the tool
 it('recognizes its own traced owner and registers model surface only for the configured scope role', async () => {
   const ctx = await mountTestContext()
   roster(ctx, undefined)
-  new ContextRolloverEngine(ctx)
+  await ctx.plugin(ContextRolloverEngine, {})
   expect(ctx.tools.get('notes')).toBeUndefined()
   await ctx.fiber.dispose()
   const fresh = await mountTestContext()
   roster(fresh, undefined)
-  new ContextRolloverEngine(fresh, { modelSurface: 'always' })
+  await fresh.plugin(ContextRolloverEngine, { modelSurface: 'always' })
   for (const name of [
     'notes',
     'history',
@@ -71,7 +70,10 @@ it('recognizes its own traced owner and registers model surface only for the con
     expect(fresh.tools.get(name)).toBeDefined()
   await fresh.fiber.dispose()
   const { ctx: live, agent, engine } = await engineHarness('self-owner')
-  roster(live, getTraceable(live, engine))
+  // Each Cordis service lookup already returns a new traced view of the same owner.
+  const tracedOwner = live.compaction
+  expect(tracedOwner).not.toBe(engine)
+  roster(live, tracedOwner)
   await expect(
     engine.compactNow(agent, new AbortController().signal),
   ).rejects.toThrow(/no complete/)

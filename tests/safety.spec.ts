@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { budget } from '../src/budget.ts'
-import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { countRollovers } from '../src/rollover.ts'
 import { searchHistory } from '../src/history.ts'
@@ -10,6 +9,7 @@ import { NotesStore } from '../src/notes.ts'
 import {
   appendExchange,
   engineHarness,
+  replaySession,
   followup,
   ScriptedAdapter,
   textResponse,
@@ -94,6 +94,39 @@ it('overflow retries only after shrinking and stops when fixed-only input overfl
     data: { reason: { kind: 'error' } },
   })
 })
+it('keeps the selected effort when retrying a request after an overflow reset', async () => {
+  const { ctx, agent, session } = await engineHarness('overflow-effort')
+  const high = ReasoningEffortId('high')
+  const low = ReasoningEffortId('low')
+  const efforts: Array<ReasoningEffortId | undefined> = []
+  class EffortAdapter extends ScriptedAdapter {
+    override async resolveModel(provider: string, model: string) {
+      return {
+        ...await super.resolveModel(provider, model),
+        reasoning: {
+          efforts: [{ id: low, name: 'Low' }, { id: high, name: 'High' }],
+          defaultEffort: high,
+        },
+      }
+    }
+    override async *stream(options: Parameters<ScriptedAdapter['stream']>[0]) {
+      efforts.push(options.reasoningEffort)
+      yield* super.stream(options)
+    }
+  }
+  ctx.llm.registerAdapter(['mock'], new EffortAdapter([
+    textResponse('old material '.repeat(3000)),
+    errorFinish('capacity', CONTEXT_WINDOW_EXCEEDED_CODE),
+    textResponse('retried'),
+  ]))
+  await followup(agent, 'use default effort')
+  agent.model.select({ provider: 'mock', model: 'mock', reasoningEffort: low })
+  await followup(agent, 'use low effort')
+  expect(countRollovers(session)).toBe(1)
+  expect(efforts).toEqual([high, low, low])
+  expect(session.requestHeader()?.config.reasoningEffort).toBe(low)
+})
+
 it('manual reset uses the idle lease and rejects a non-shrinking context', async () => {
   const { ctx, engine, agent, session } = await engineHarness('manual')
   const adapter = new ScriptedAdapter([textResponse('evidence '.repeat(1000))])
@@ -145,7 +178,7 @@ it.each(['pressure', 'overflow'] as const)('keeps consumed Inbox work retrievabl
   expect(request).not.toContain('<interrupted_turn>')
   expect(request).not.toContain('LATEST_TASK_629') // Raw task bodies still require History.
   expect(request).not.toContain('Old greeting completed.')
-  const restored = Session.create(session.id, session.snapshotEvents())
+  const restored = await replaySession(ctx, session)
   const page = searchHistory(restored, { role: 'tool', tool_name: 'inbox' })
   expect(page.items).toHaveLength(1)
   expect(page.items[0]).toMatchObject({ role: 'tool' })
@@ -201,7 +234,7 @@ it.each([
   const originalResults = events.filter(e => e.type === 'tool/result').filter(e => e.surfaceOp === 'append')
   expect(originalResults).toHaveLength(explicit ? 26 : 25)
   expect(originalResults[0]!.data.message.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('archive material '.repeat(1000)) })
-  const restored = Session.create(session.id, events)
+  const restored = await replaySession(ctx, session, events)
   expect(restored.deriveMessages()).toEqual(session.deriveMessages())
 })
 
@@ -245,7 +278,7 @@ it('prunes native tool results before the existing provider-overflow reset', asy
   expect(adapter.requests).toHaveLength(3)
 })
 
-it('counts resolved tool schema tokens during pre-step admission and filters false conditional tools', async () => {
+it('counts active tool schema tokens during pre-step admission and filters restricted tools', async () => {
   const { ctx, engine, agent } = await engineHarness('tool-schema-budget')
   const { estimateToolsTokens } = await import('@deepseek-ai/dsh-token-meter/estimate')
   ctx.tools.register(
@@ -258,7 +291,6 @@ it('counts resolved tool schema tokens during pre-step admission and filters fal
       output: { schema: { type: 'json' }, render: () => [] },
       execute: async () => ({}),
     }),
-    { when: () => true },
   )
   ctx.tools.register(
     defineTool({
@@ -268,8 +300,10 @@ it('counts resolved tool schema tokens during pre-step admission and filters fal
       output: { schema: { type: 'json' }, render: () => [] },
       execute: async () => ({}),
     }),
-    { when: () => false },
   )
+  agent.ctx.tools.restrict({ deny: ['inactive_heavy_tool'] })
+  expect(ctx.tools.get('inactive_heavy_tool')).toBeDefined()
+  expect(ctx.tools.get('inactive_heavy_tool', agent)).toBeUndefined()
   const adapter = new ScriptedAdapter([
     textResponse('first'),
     textResponse('second'),

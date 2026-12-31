@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
-import { Session } from '@deepseek-ai/dsh-session'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { scopedAgent } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { ContextRolloverEngine } from '../src/index.ts'
 import { currentWindow } from '../src/history.ts'
 import {
@@ -11,6 +10,7 @@ import {
   usageResponse,
   textResponse,
   mountTestContext,
+  replaySession,
 } from './harness.ts'
 
 it('delivers reminder and fallback once per window, with committed references, including after restoration', async () => {
@@ -45,18 +45,13 @@ it('delivers reminder and fallback once per window, with committed references, i
   expect(JSON.stringify(notices[1])).not.toContain('get_context_remaining')
   // Reconstruct a fresh Session and plugin instance. The public pre-step seam
   // must not reissue persisted reminders just because process memory is gone.
-  const restored = Session.create(session.id, session.snapshotEvents())
   const fresh = await mountTestContext()
-  new ContextRolloverEngine(fresh, {
+  const restored = await replaySession(fresh, session)
+  await fresh.plugin(ContextRolloverEngine, {
     bufferTokens: 10000,
     reminderTokens: 10000,
   })
-  const carrier = {
-    id: agent.id,
-    ctx: agent.ctx,
-    session: restored,
-    options: agent.options,
-  } as Agent
+  const carrier = await scopedAgent(fresh, restored, agent.options)
   const decision = await agentEvents(fresh, carrier).waterfall(
     'agent/pre-step',
     {

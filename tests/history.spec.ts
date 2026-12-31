@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
-import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { replaySession, sessionFixture } from './harness.ts'
 import {
   createUserMessage,
   createAssistantMessage,
@@ -19,16 +18,13 @@ import {
   listWindows,
 } from '../src/history.ts'
 import { commitRollover, selectRolloverRange } from '../src/rollover.ts'
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'nano-human': { kind: 'nano-human'; sender: string }
     'nano-system': { kind: 'nano-system'; origin: string }
   }
 }
-async function archive(session: Session) {
-  const ctx = new Context()
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(TokenMeter)
+async function archive(ctx: Context, session: Session) {
   const range = selectRolloverRange(session, ctx.tokenMeter.measure(session))!
   await commitRollover(
     { meter: ctx.tokenMeter },
@@ -47,7 +43,7 @@ async function archive(session: Session) {
   )
 }
 it('keeps Nano provenance, complete tool arguments/results and stable IDs across archive, paging and replay', async () => {
-  const s = Session.create(SessionId('history'))
+  const { ctx, session: s } = await sessionFixture('history')
   s.append('turn/start', { turn: 1 })
   const human = s.append(
     'user/message',
@@ -126,9 +122,9 @@ it('keeps Nano provenance, complete tool arguments/results and stable IDs across
   expect(liveView.search({ tool_name: 'inbox', role: 'assistant' }).items[0]?.content).toContain('ORIGINAL_ARGUMENT')
   expect(liveView.search({ tool_name: 'inbox', role: 'tool', query: 'TAIL_FACT' }).items[0]?.content).toContain('TAIL_FACT')
   expect(liveView.read(ref.window_id, String(result.seq), 23000).content).toContain('META_FACT')
-  await archive(s)
+  await archive(ctx, s)
   expect(collectHistory(s)).toHaveLength(4)
-  const restored = Session.create(s.id, s.snapshotEvents())
+  const restored = await replaySession(ctx, s)
   const listed = searchHistory(restored, { limit: 1 })
   const next = searchHistory(restored, {
     limit: 1,
@@ -174,7 +170,7 @@ it('keeps Nano provenance, complete tool arguments/results and stable IDs across
   )
 })
 it('ignores failed brackets and assistant attempts while recognizing other successful compaction providers', async () => {
-  const s = Session.create(SessionId('boundaries'))
+  const { ctx, session: s } = await sessionFixture('boundaries')
   s.append('compaction/start', {
     compactionId: CompactionId('failed'),
     turn: null,
@@ -193,7 +189,7 @@ it('ignores failed brackets and assistant attempts while recognizing other succe
     }),
     { surfaceOp: 'append' },
   )
-  await archive(s)
+  await archive(ctx, s)
   const seed = s
     .snapshotEvents()
     .map((e) =>
@@ -201,12 +197,12 @@ it('ignores failed brackets and assistant attempts while recognizing other succe
         ? { ...e, data: { ...e.data, provider: 'other-native-engine' } }
         : e,
     )
-  const replay = Session.create(s.id, seed)
+  const replay = await replaySession(ctx, s, seed)
   expect(currentWindow(replay).window_id).toBe(currentWindow(s).window_id)
   expect(searchHistory(replay, { window_id: 'missing' }).items).toEqual([])
 })
 it('paginates short History references without losing entries', async () => {
-  const s = Session.create(SessionId('references'))
+  const { ctx, session: s } = await sessionFixture('references')
   for (let i = 0; i < 80; i++)
     s.append(
       'user/message',
@@ -216,7 +212,7 @@ it('paginates short History references without losing entries', async () => {
       }),
       { surfaceOp: 'append' },
     )
-  await archive(s)
+  await archive(ctx, s)
   const ids: string[] = []
   let cursor: string | undefined
   do {
@@ -230,12 +226,12 @@ it('paginates short History references without losing entries', async () => {
 
 it('queries immutable authorized snapshots through the public export without changing ordinary history', async () => {
   const { createHistoryView } = await import('../src/index.ts')
-  const s = Session.create(SessionId('view'))
+  const { ctx, session: s } = await sessionFixture('view')
   const first = s.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'old authorized 😀 evidence'.repeat(300) }],
     source: { kind: 'nano-human', sender: 'owner' },
   }), { surfaceOp: 'append' })
-  await archive(s)
+  await archive(ctx, s)
   const activeWindow = currentWindow(s).window_id
   const hidden = s.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'SECRET unauthorized' }],

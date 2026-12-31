@@ -1,12 +1,12 @@
 # dsh-agent-context
 
-A deterministic context-window engine for **DeepSeek Harness 0.2.1-alpha.1**. It replaces the complete paired conversation after the system head with current runtime state and recovery navigation. It makes no summarization call and carries no conversation tail, note bodies, or handoff text into the new window.
+A deterministic context-window engine for **DeepSeek Harness 0.4.0-rc.2**. It replaces the complete paired conversation after the system head with current runtime state and recovery navigation. It makes no summarization call and carries no conversation tail, note bodies, or handoff text into the new window.
 
 Forked from [athif23/dsh-context-rollover](https://github.com/athif23/dsh-context-rollover) at `d74876a90968bd5498b5af0bcc2f327c3131f007`. The original MIT copyright and license remain in [LICENSE](LICENSE). Context guidance and recovery descriptions use the approved adaptations of [OpenAI Codex](https://github.com/openai/codex) commit `464add49587a7cb6032d5ab04faa8a1585947853`; original/adapted golden fixtures are in `tests/prompts/`.
 
 ## Install and lifecycle
 
-This repository publishes a prebuilt npm tarball. Install a **fixed release URL**, or unpack a development `pnpm pack` artifact into a normal local directory and install that directory through your host's bundle manager. A local `.tgz` is not a directory. Record the release commit and SHA-256; never replace an existing release asset.
+Use Node.js `^24.22.3 || >=26.13.1`, Cordis `~4.3.0`, and Schemastery `~3.21.0`. This repository publishes a prebuilt npm tarball. Install a **fixed release URL**, or unpack a development `pnpm pack` artifact into a normal local directory and install that directory through your host's bundle manager. A local `.tgz` is not a directory. Record the release commit and SHA-256; never replace an existing release asset.
 
 The bundle patch mounts one isolated compaction owner with `modelSurface: always`. It does not disable host compaction, change web presets, or bundle a second DSH/Cordis runtime. The host owns activation, scoped disposal, idle synchronization, and fallback when the bundle is disabled. Package replacement may require a host restart. Disabling does not delete notes or original session events.
 
